@@ -41,12 +41,17 @@ async function extractResumeText(file: Express.Multer.File): Promise<string> {
       const page = await pdfDoc.getPage(i);
       const content = await page.getTextContent();
       const pageText = (content.items as any[])
-        .map((item: any) => item.str)
-        .join(" ");
+        .map((item: any) => item.str + (item.hasEOL ? "\n" : " "))
+        .join("");
       pageTexts.push(pageText);
     }
 
-    const text = pageTexts.join("\n").replace(/\s+/g, " ").trim();
+    const text = pageTexts
+      .join("\n")
+      .replace(/[ \t]+/g, " ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+
     if (!text) throw new Error("No selectable text found in PDF.");
     return text.slice(0, 10000);
   } catch (error) {
@@ -55,22 +60,81 @@ async function extractResumeText(file: Express.Multer.File): Promise<string> {
   }
 }
 
-// Directory of recognized corporate employers
-const RECOGNIZED_COMPANIES = new Set([
+// Directory of recognized corporate employers with canonical display names
+export const RECOGNIZED_COMPANY_MAP: Record<string, string> = {
+  // Target employers
+  "google": "Google",
+  "yugabyte": "Yugabyte",
+  "yugabytedb": "Yugabyte",
+  "productiv": "Productiv",
+  "gojek": "Gojek",
   // Tech & Cloud Giants
-  "google", "microsoft", "amazon", "apple", "meta", "facebook", "netflix", "openai", "nvidia", "intel",
-  "ibm", "oracle", "cisco", "salesforce", "adobe", "qualcomm", "amd", "uber", "airbnb", "twitter",
-  "linkedin", "spotify", "stripe", "coinbase", "dropbox", "github", "palantir", "snowflake", "databricks",
+  "microsoft": "Microsoft",
+  "amazon": "Amazon",
+  "apple": "Apple",
+  "meta": "Meta",
+  "facebook": "Meta",
+  "netflix": "Netflix",
+  "openai": "OpenAI",
+  "nvidia": "Nvidia",
+  "intel": "Intel",
+  "ibm": "IBM",
+  "oracle": "Oracle",
+  "cisco": "Cisco",
+  "salesforce": "Salesforce",
+  "adobe": "Adobe",
+  "qualcomm": "Qualcomm",
+  "amd": "AMD",
+  "uber": "Uber",
+  "airbnb": "Airbnb",
+  "twitter": "Twitter",
+  "spotify": "Spotify",
+  "stripe": "Stripe",
+  "coinbase": "Coinbase",
+  "dropbox": "Dropbox",
+  "palantir": "Palantir",
+  "snowflake": "Snowflake",
+  "databricks": "Databricks",
   // IT & Global Consulting
-  "tcs", "infosys", "wipro", "hcl", "tech mahindra", "persistent", "cognizant", "accenture", "capgemini",
-  "deloitte", "pwc", "ey", "kpmg", "mckinsey", "bcg", "bain", "slalom",
+  "tcs": "TCS",
+  "infosys": "Infosys",
+  "wipro": "Wipro",
+  "hcl": "HCL",
+  "tech mahindra": "Tech Mahindra",
+  "persistent": "Persistent Systems",
+  "cognizant": "Cognizant",
+  "accenture": "Accenture",
+  "capgemini": "Capgemini",
+  "deloitte": "Deloitte",
+  "pwc": "PwC",
+  "ey": "EY",
+  "kpmg": "KPMG",
+  "mckinsey": "McKinsey",
+  "bcg": "BCG",
+  "bain": "Bain",
   // Asian Tech / Consumer / Fintech
-  "flipkart", "swiggy", "zomato", "razorpay", "paytm", "grab", "gojek", "shopee", "byju", "cred",
+  "flipkart": "Flipkart",
+  "swiggy": "Swiggy",
+  "zomato": "Zomato",
+  "razorpay": "Razorpay",
+  "paytm": "Paytm",
+  "grab": "Grab",
+  "shopee": "Shopee",
+  "cred": "CRED",
   // Banking & Finance
-  "goldman sachs", "jp morgan", "morgan stanley", "citigroup", "hsbc", "barclays", "standard chartered",
+  "goldman sachs": "Goldman Sachs",
+  "jp morgan": "JP Morgan",
+  "jpmorgan": "JP Morgan",
+  "morgan stanley": "Morgan Stanley",
   // Demo & Testing Companies Seeded on BlockCredAI
-  "techcorp", "innovatelabs", "startupxyz", "financehub", "acme corp"
-]);
+  "techcorp": "TechCorp",
+  "innovatelabs": "InnovateLabs",
+  "startupxyz": "StartupXYZ",
+  "financehub": "FinanceHub",
+  "acme corp": "Acme Corp"
+};
+
+export const RECOGNIZED_COMPANIES = new Set(Object.keys(RECOGNIZED_COMPANY_MAP));
 
 const NON_COMPANY_WORDS = new Set([
   "experience", "least", "most", "various", "multiple", "present", "current",
@@ -79,16 +143,176 @@ const NON_COMPANY_WORDS = new Set([
   "role", "work", "worked", "working", "position", "company", "firm", "client", "project",
   "school", "college", "university", "institute", "academy", "camp", "bootcamp",
   "solutions", "services", "technologies", "software", "development", "systems",
-  "august", "september", "october", "november", "december", "january", "february", "march", "april", "may", "june", "july"
+  "august", "september", "october", "november", "december", "january", "february", "march", "april", "may", "june", "july",
+  "github", "linkedin", "twitter", "medium", "aws", "gcp", "azure", "docker", "kubernetes", "microservices"
 ]);
+
+// Negative patterns: mentions from achievements, skills, mentorship, or student programs
+const EXCLUDED_NON_EMPLOYER_REGEX = /\b(?:amazon web services|aws|microsoft imagine cup|imagine cup|azure|microsoft azure|cncf|cloud native computing foundation|google summer of code|gsoc|joplin|smart india hackathon|hackathon|competition|contest|finalist|winner|runner[\s-]*up|nominee|medal|prize|mentorship|mentee|fellowship|fellow|student developer|student program|campus ambassador)\b/i;
+
+const INTERN_REGEX = /\b(?:intern|internship|interned|trainee|fresher|class of|batch of)\b/i;
+
+const JOB_ROLE_REGEX = /\b(?:software engineer|member of technical staff|mts|senior engineer|staff engineer|principal engineer|backend engineer|frontend engineer|full stack engineer|systems engineer|cloud engineer|devops engineer|site reliability engineer|sre|software developer|developer|data scientist|data engineer|ml engineer|machine learning engineer|ai engineer|product manager|engineering manager|tech lead|technical lead|solutions architect|software architect|systems architect|qa engineer|security engineer|analyst|associate|consultant|sde(?:\s+[i|v|x]+|\s+\d)?)\b/i;
+
+const DATE_RANGE_REGEX = /\b(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+)?\d{4}\s*[-–—to]+\s*(?:(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+)?\d{4}|present|current)\b/i;
+
+interface ParsedSection {
+  type: "experience" | "education" | "skills" | "projects" | "achievements" | "mentorship" | "certifications" | "other";
+  title: string;
+  lines: string[];
+}
+
+function parseResumeSections(resumeText: string): ParsedSection[] {
+  const rawLines = resumeText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const sections: ParsedSection[] = [];
+  let currentSection: ParsedSection = {
+    type: "other",
+    title: "Header",
+    lines: [],
+  };
+
+  const sectionPatterns: Array<{ type: ParsedSection["type"]; regex: RegExp }> = [
+    {
+      type: "experience",
+      regex: /^(?:work\s+|professional\s+|relevant\s+|corporate\s+|employment\s+)?(?:experience|employment|work\s+history|career\s+history|career\s+summary)$/i,
+    },
+    {
+      type: "education",
+      regex: /^(?:education|academic\s+background|academics|educational\s+qualifications|qualifications)$/i,
+    },
+    {
+      type: "skills",
+      regex: /^(?:technical\s+skills|skills(?:\s+(&|and)\s+(?:expertise|tools|abilities))?|technical\s+exposure|technologies|tools(?:\s+(&|and)\s+technologies)?|core\s+competencies|technical\s+proficiencies)$/i,
+    },
+    {
+      type: "projects",
+      regex: /^(?:projects|personal\s+projects|academic\s+projects|key\s+projects|featured\s+projects|selected\s+projects)$/i,
+    },
+    {
+      type: "achievements",
+      regex: /^(?:achievements|competitions|competition\s+achievements|awards|honors|honours|awards\s+(&|and)\s+achievements|accomplishments|hackathons)$/i,
+    },
+    {
+      type: "mentorship",
+      regex: /^(?:mentorship(?:s)?|open\s*source(?:\s+contributions)?|community(?:\s+involvement)?|fellowships|student\s+programs|volunteering)$/i,
+    },
+    {
+      type: "certifications",
+      regex: /^(?:certifications|certificates|licenses)$/i,
+    },
+  ];
+
+  for (const line of rawLines) {
+    const cleanHeader = line
+      .replace(/^[\d#.\-–—\s*]+/, "")
+      .replace(/[:\-–—\s*]+$/, "")
+      .trim();
+
+    let matchedType: ParsedSection["type"] | null = null;
+    if (cleanHeader.length >= 3 && cleanHeader.length <= 45) {
+      for (const { type, regex } of sectionPatterns) {
+        if (regex.test(cleanHeader)) {
+          matchedType = type;
+          break;
+        }
+      }
+    }
+
+    if (matchedType) {
+      if (currentSection.lines.length > 0 || currentSection.title !== "Header") {
+        sections.push(currentSection);
+      }
+      currentSection = {
+        type: matchedType,
+        title: cleanHeader,
+        lines: [],
+      };
+    } else {
+      currentSection.lines.push(line);
+    }
+  }
+
+  if (currentSection.lines.length > 0 || currentSection.title !== "Header") {
+    sections.push(currentSection);
+  }
+
+  return sections;
+}
+
+function extractEmployersFromExperienceLines(lines: string[]): string[] {
+  const detected = new Set<string>();
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+
+    // Skip bullet points (descriptions of responsibilities or tools)
+    if (/^[-*•–—\d.)]/.test(line.trim())) {
+      continue;
+    }
+
+    // Skip lines with explicit non-employer phrases (e.g. AWS, Imagine Cup, CNCF, GSoC)
+    if (EXCLUDED_NON_EMPLOYER_REGEX.test(line)) {
+      continue;
+    }
+
+    // Skip internship or trainee roles from corporate employment
+    if (INTERN_REGEX.test(line)) {
+      continue;
+    }
+
+    // Check adjacent context (prev, current, next 1-2 lines) for date ranges or role
+    const contextWindow = [
+      lines[i - 1] || "",
+      line,
+      lines[i + 1] || "",
+      lines[i + 2] || "",
+    ].join(" ");
+
+    // Check against recognized companies
+    for (const [key, canonical] of Object.entries(RECOGNIZED_COMPANY_MAP)) {
+      const compRegex = new RegExp(`\\b${key}\\b`, "i");
+      if (!compRegex.test(line)) {
+        continue;
+      }
+
+      // Context validation:
+      // 1. Role is on same line or in window
+      // 2. Dates are on same line or in window
+      // 3. Explicit employment preposition: "at Google", "with Google"
+      // 4. Standalone company heading: line contains company name
+      const hasRole = JOB_ROLE_REGEX.test(contextWindow);
+      const hasDate = DATE_RANGE_REGEX.test(contextWindow);
+      const hasPreposition = new RegExp(`(?:at|for|with|in)\\s+${key}\\b`, "i").test(line);
+      const isStandaloneHeader = line.toLowerCase().replace(/[^a-z0-9]/g, "") === key.replace(/[^a-z0-9]/g, "");
+
+      if (hasRole || hasDate || hasPreposition || isStandaloneHeader) {
+        if (!EXCLUDED_NON_EMPLOYER_REGEX.test(line)) {
+          detected.add(canonical);
+        }
+      }
+    }
+
+    // Generic pattern: "Role at Company" or "worked at Company"
+    const genericRoleAt = line.match(/(?:worked|employed|working|serving)\s+(?:at|for|with|in)\s+([A-Za-z0-9&.\-_]{3,25})/i);
+    if (genericRoleAt) {
+      const raw = genericRoleAt[1].toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (!NON_COMPANY_WORDS.has(raw) && !EXCLUDED_NON_EMPLOYER_REGEX.test(raw) && raw.length >= 3) {
+        const canonical = RECOGNIZED_COMPANY_MAP[raw] || (raw.charAt(0).toUpperCase() + raw.slice(1));
+        detected.add(canonical);
+      }
+    }
+  }
+
+  return Array.from(detected);
+}
 
 function extractCompanyFromJobDetails(jobDetails: string): string | null {
   if (!jobDetails) return null;
 
   const lower = jobDetails.toLowerCase();
-  for (const comp of RECOGNIZED_COMPANIES) {
-    if (new RegExp(`\\b${comp}\\b`, "i").test(lower)) {
-      return comp.replace(/\s+/g, "");
+  for (const [key, canonical] of Object.entries(RECOGNIZED_COMPANY_MAP)) {
+    if (new RegExp(`\\b${key}\\b`, "i").test(lower)) {
+      return canonical;
     }
   }
 
@@ -96,7 +320,15 @@ function extractCompanyFromJobDetails(jobDetails: string): string | null {
   if (m) {
     const raw = m[1].toLowerCase().replace(/[^a-z0-9]/g, "");
     if (raw.length >= 3 && !NON_COMPANY_WORDS.has(raw)) {
-      return raw;
+      return RECOGNIZED_COMPANY_MAP[raw] || (raw.charAt(0).toUpperCase() + raw.slice(1));
+    }
+  }
+
+  const m2 = jobDetails.match(/^([A-Za-z0-9&.\-_]{3,25})\s*[-–—|:]\s*/i);
+  if (m2) {
+    const raw = m2[1].toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (raw.length >= 3 && !NON_COMPANY_WORDS.has(raw)) {
+      return RECOGNIZED_COMPANY_MAP[raw] || (raw.charAt(0).toUpperCase() + raw.slice(1));
     }
   }
 
@@ -114,9 +346,7 @@ export type ExtractedProfile = {
 /**
  * Parses structured candidate profile entities from raw resume text.
  */
-function parseResumeEntities(resumeText: string): ExtractedProfile {
-  const lower = resumeText.toLowerCase();
-
+export function parseResumeEntities(resumeText: string): ExtractedProfile {
   // 1. Candidate Name (from top lines)
   const lines = resumeText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   let candidateName = "Candidate";
@@ -142,8 +372,9 @@ function parseResumeEntities(resumeText: string): ExtractedProfile {
 
   // 2. Primary Role
   const roles = [
-    "Full Stack Engineer", "Senior Software Engineer", "Software Engineer",
-    "Frontend Developer", "Backend Developer", "DevOps Engineer",
+    "Staff Software Engineer", "Senior Software Engineer", "Software Engineer III",
+    "Software Engineer II", "Software Engineer", "Full Stack Engineer",
+    "Member of Technical Staff", "Frontend Developer", "Backend Developer", "DevOps Engineer",
     "Data Scientist", "Machine Learning Engineer", "AI Engineer",
     "Product Manager", "Project Manager", "QA Engineer", "Security Analyst",
     "Cloud Architect", "Systems Architect", "Mobile Developer", "UI/UX Designer"
@@ -170,51 +401,26 @@ function parseResumeEntities(resumeText: string): ExtractedProfile {
     }
   }
 
-  // 4. Detected Corporate Employers
-  const segments = lower.split(/[.;,\n]/);
-  const corporateSegments = segments.filter(
-    (seg) => !/\b(intern|internship|interned|trainee|fresher|student|class of)\b/.test(seg)
-  );
-  const corporateText = corporateSegments.join(" ");
+  // 4. Detected Corporate Employers (using section-aware extraction)
+  const sections = parseResumeSections(resumeText);
+  const experienceSections = sections.filter(s => s.type === "experience");
+  let experienceLines: string[] = [];
 
-  // Strip URLs, social profiles (linkedin.com, github.com), and emails before employer extraction
-  const sanitizedCorporateText = corporateText
-    .replace(/https?:\/\/\S+/gi, " ")
-    .replace(/(?:linkedin|github|twitter|gitlab|medium)\.com\/\S+/gi, " ")
-    .replace(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, " ");
-
-  const employers = new Set<string>();
-
-  for (const comp of RECOGNIZED_COMPANIES) {
-    // Avoid treating social portfolio platforms as employers unless explicitly paired with a role
-    if (comp === "linkedin" || comp === "github") {
-      const rolePattern = new RegExp(`(?:at|with|for|engineer|developer|manager)\\s+${comp}\\b|\\b${comp}\\s+(?:employee|team|corp|technologies)`, "i");
-      if (rolePattern.test(sanitizedCorporateText)) {
-        employers.add(comp);
-      }
-      continue;
-    }
-
-    if (new RegExp(`\\b${comp}\\b`, "i").test(sanitizedCorporateText)) {
-      employers.add(comp.replace(/\s+/g, ""));
-    }
+  if (experienceSections.length > 0) {
+    experienceLines = experienceSections.flatMap(s => s.lines);
+  } else {
+    // If no distinct Experience header, exclude sections explicitly identified as non-employment
+    const nonExpSections = sections.filter(s =>
+      ["education", "skills", "projects", "achievements", "mentorship", "certifications"].includes(s.type)
+    );
+    const nonExpLines = new Set(nonExpSections.flatMap(s => s.lines));
+    experienceLines = resumeText
+      .split(/\r?\n/)
+      .map(l => l.trim())
+      .filter(l => Boolean(l) && !nonExpLines.has(l));
   }
 
-  const regexes = [
-    /(?:worked|employed|working|serving)\s+(?:at|for|with|in)\s+([a-z0-9&.\-_]{3,20})/gi,
-    /(?:software engineer|developer|manager|analyst|architect|designer|svp|vp|director|ceo|cto|cfo)\s+(?:at|for|with|in)\s+([a-z0-9&.\-_]{3,20})/gi,
-    /(?:company|employer|organization)\s*[:=\-–]\s*([a-z0-9&.\-_]{3,20})/gi,
-  ];
-
-  for (const reg of regexes) {
-    let m: RegExpExecArray | null;
-    while ((m = reg.exec(sanitizedCorporateText)) !== null) {
-      const cleaned = m[1].toLowerCase().replace(/[^a-z0-9]/g, "");
-      if (cleaned.length >= 3 && !NON_COMPANY_WORDS.has(cleaned) && cleaned !== "github" && cleaned !== "linkedin") {
-        employers.add(cleaned);
-      }
-    }
-  }
+  const detectedEmployers = extractEmployersFromExperienceLines(experienceLines);
 
   // 5. Estimated Years
   const years = (resumeText.match(/\b(19\d\d|20\d\d)\b/g) || []).map(Number);
@@ -229,7 +435,7 @@ function parseResumeEntities(resumeText: string): ExtractedProfile {
   return {
     candidateName,
     primaryRole,
-    detectedEmployers: Array.from(employers),
+    detectedEmployers,
     detectedEducation,
     estimatedExperienceYears: estimatedYears,
   };
@@ -260,7 +466,7 @@ router.post(
       let claimedExperience = typeof req.body.claimedExperience === "string" ? req.body.claimedExperience.trim() : "";
       if (claimedExperience.length < 5) {
         if (extractedProfile.detectedEmployers.length > 0) {
-          claimedExperience = `Professional experience in ${extractedProfile.primaryRole} at ${extractedProfile.detectedEmployers.map(c => c.toUpperCase()).join(", ")}.`;
+          claimedExperience = `Professional experience in ${extractedProfile.primaryRole} at ${extractedProfile.detectedEmployers.join(", ")}.`;
         } else {
           claimedExperience = `Entry-level candidate profile in ${extractedProfile.primaryRole} with background in ${extractedProfile.detectedEducation}.`;
         }
@@ -273,7 +479,7 @@ router.post(
       const onChainCompanyNames: string[] = [];
       for (const job of onChainHistory) {
         const comp = extractCompanyFromJobDetails(job.jobDetails);
-        if (comp) {
+        if (comp && !onChainCompanyNames.includes(comp)) {
           onChainCompanyNames.push(comp);
         }
       }
@@ -282,21 +488,59 @@ router.post(
       const combinedClaimText = `${claimedExperience} ${resumeText}`.toLowerCase();
       const allClaimedEmployers = new Set<string>(extractedProfile.detectedEmployers);
 
-      for (const comp of RECOGNIZED_COMPANIES) {
-        if (new RegExp(`\\b${comp}\\b`, "i").test(claimedExperience.toLowerCase())) {
-          allClaimedEmployers.add(comp.replace(/\s+/g, ""));
+      if (typeof req.body.claimedExperience === "string" && req.body.claimedExperience.trim().length >= 5) {
+        const userClaim = req.body.claimedExperience.trim();
+        const userClaimLower = userClaim.toLowerCase();
+        for (const [key, canonical] of Object.entries(RECOGNIZED_COMPANY_MAP)) {
+          if (new RegExp(`\\b${key}\\b`, "i").test(userClaimLower)) {
+            // Check not disqualified by non-employer expressions
+            if (
+              (key === "amazon" && /\b(?:amazon web services|aws)\b/i.test(userClaimLower) && !/(?:at|for|with|in)\s+amazon\b/i.test(userClaimLower)) ||
+              (key === "microsoft" && /\b(?:microsoft imagine cup|imagine cup|azure|microsoft azure|hackathon|competition)\b/i.test(userClaimLower) && !/(?:at|for|with|in)\s+microsoft\b/i.test(userClaimLower)) ||
+              (key === "google" && /\b(?:google summer of code|gsoc)\b/i.test(userClaimLower) && !/(?:at|for|with|in)\s+google\b/i.test(userClaimLower))
+            ) {
+              continue;
+            }
+            const hasEmploymentSignal = /(?:at|for|with|in|engineer|developer|manager|staff|lead|architect|mts|analyst|specialist)\b/i.test(userClaimLower);
+            if (hasEmploymentSignal) {
+              allClaimedEmployers.add(canonical);
+            }
+          }
         }
       }
 
       const claimedEmployersList = Array.from(allClaimedEmployers);
       const totalClaims = claimedEmployersList.length;
 
+      // ── Resume-claim mismatch detection ───────────────────────────────────
+      // Determine which claimed employers are actually evidenced in the resume
+      // PDF text, and which were only typed in the user's claim field.
+      const resumeEvidencedEmployerNames = new Set(
+        extractedProfile.detectedEmployers.map(e => e.toLowerCase())
+      );
+      // Filter to only employers that came from the user's typed claim (not from resume)
+      const userTypedClaim = typeof req.body.claimedExperience === "string"
+        ? req.body.claimedExperience.trim()
+        : "";
+      const claimsFromUserInput = claimedEmployersList.filter(e =>
+        userTypedClaim.length >= 5 &&
+        new RegExp(`\\b${e.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(userTypedClaim)
+      );
+      // Which of those user-typed claims are NOT found in the resume PDF?
+      const claimsNotInResume = claimsFromUserInput.filter(
+        e => !resumeEvidencedEmployerNames.has(e.toLowerCase())
+      );
+      const claimsInResume = claimsFromUserInput.filter(
+        e => resumeEvidencedEmployerNames.has(e.toLowerCase())
+      );
+
       // Cross-reference claims against on-chain records
       const verifiedEmployers = new Set<string>();
       for (const onComp of onChainCompanyNames) {
+        const normOnComp = onComp.toLowerCase().replace(/[^a-z0-9]/g, "");
         if (
-          claimedEmployersList.includes(onComp) ||
-          combinedClaimText.includes(onComp)
+          claimedEmployersList.some(c => c.toLowerCase().replace(/[^a-z0-9]/g, "") === normOnComp) ||
+          combinedClaimText.includes(normOnComp)
         ) {
           verifiedEmployers.add(onComp);
         }
@@ -316,26 +560,26 @@ router.post(
         if (totalClaims === 0) {
           blockchainStatus = "verified";
           blockchainSignal = 0.05;
-          const comps = onChainCompanyNames.map(c => c.toUpperCase()).join(", ") || "verified employer";
+          const comps = onChainCompanyNames.join(", ") || "verified employer";
           riskSignals.unshift(`✓ Verified on-chain credentials held (${comps})`);
           explanationParts.push(`Candidate wallet holds ${onChainHistory.length} employer-signed on-chain record(s) (${comps}). Profile is consistent with entry-level or junior credentials.`);
         } else if (verifiedClaims === totalClaims && totalClaims > 0) {
           blockchainStatus = "verified";
           blockchainSignal = 0.05;
-          const comps = Array.from(verifiedEmployers).map(c => c.toUpperCase()).join(", ");
+          const comps = Array.from(verifiedEmployers).join(", ");
           riskSignals.unshift(`✓ All claimed employer(s) verified on-chain (${comps})`);
           explanationParts.push(`All ${totalClaims} claimed employment position(s) are cryptographically verified by employer-signed blockchain credentials.`);
         } else if (verifiedClaims > 0) {
           blockchainStatus = "partial";
           blockchainSignal = 0.40;
-          const vComps = Array.from(verifiedEmployers).map(c => c.toUpperCase()).join(", ");
+          const vComps = Array.from(verifiedEmployers).join(", ");
           riskSignals.push(`⚠ Partial verification: ${verifiedClaims} of ${totalClaims} claimed employer(s) verified on-chain (${vComps}). ${unverifiedClaims} position(s) unverified.`);
           explanationParts.push(`Partial on-chain verification: ${verifiedClaims} of ${totalClaims} claimed employer(s) confirmed on-chain, but ${unverifiedClaims} position(s) have no blockchain record.`);
         } else {
           blockchainStatus = "mismatch";
           blockchainSignal = 0.72;
-          const onChainStr = onChainCompanyNames.map(c => c.toUpperCase()).join(", ") || "different employer";
-          const claimedStr = claimedEmployersList.map(c => c.toUpperCase()).join(", ") || "claimed positions";
+          const onChainStr = onChainCompanyNames.join(", ") || "different employer";
+          const claimedStr = claimedEmployersList.join(", ") || "claimed positions";
           riskSignals.push(`⚠ Blockchain Mismatch: Resume claims (${claimedStr}), but wallet only holds records for (${onChainStr})`);
           explanationParts.push(`Blockchain mismatch: Candidate claims experience at ${claimedStr}, but the provided wallet only holds records for ${onChainStr}.`);
         }
@@ -345,10 +589,21 @@ router.post(
           blockchainSignal = 0.0;
           explanationParts.push("No on-chain records exist for this wallet.");
         } else {
-          // Unverified corporate claim signal: calibrated scale
-          blockchainSignal = Math.min(0.65, 0.28 + totalClaims * 0.07);
-          riskSignals.push(`⚠ ${totalClaims} corporate employment claim(s) found with zero blockchain verification on this wallet`);
-          explanationParts.push(`No on-chain records exist for this wallet. The candidate makes ${totalClaims} specific corporate employment claim(s) that cannot be cryptographically verified via blockchain.`);
+          // Absence of blockchain records is NOT fraud evidence — the employment
+          // is simply unverified on-chain. Keep blockchainSignal at 0.0 so the
+          // composite score is driven entirely by AI text analysis.
+          blockchainSignal = 0.0;
+          riskSignals.push(`ℹ ${totalClaims} claimed employer(s) (${claimedEmployersList.join(", ")}) have no on-chain verification for this wallet. Unverified — not fraudulent.`);
+          explanationParts.push(`No on-chain records exist for this wallet. The candidate claims experience at ${claimedEmployersList.join(", ")}. Blockchain verification is absent — this alone does not indicate fraud.`);
+
+          // If some claimed employers are also absent from the resume PDF, note that separately
+          if (claimsNotInResume.length > 0) {
+            riskSignals.push(`ℹ ${claimsNotInResume.length} claimed employer(s) (${claimsNotInResume.join(", ")}) are not evidenced in the uploaded resume document. The claim may not be reflected in the CV.`);
+            explanationParts.push(`Claimed employer(s) ${claimsNotInResume.join(", ")} are not mentioned in the uploaded resume text. This may indicate the claim was entered manually but is not documented in the CV.`);
+          }
+          if (claimsInResume.length > 0) {
+            riskSignals.push(`✓ Claimed employer(s) (${claimsInResume.join(", ")}) are present in the uploaded resume document.`);
+          }
         }
       }
 
@@ -360,6 +615,11 @@ router.post(
       if (!hasOnChainRecords && totalClaims === 0 && aiScore < 0.25) {
         riskSignals.push("✓ Profile evaluated as entry-level / academic background with no unverified corporate claims");
         explanationParts.unshift("Candidate profile is consistent with an entry-level or fresher applicant with project and academic credentials.");
+      }
+
+      // If AI service fallback is active, clearly label the result
+      if (aiResult.isFallback) {
+        riskSignals.push("ℹ Fallback analysis active: AI fraud detection service offline or in fallback mode; evaluated using local rule-based heuristics.");
       }
 
       // Merge AI risk signals
@@ -386,24 +646,23 @@ router.post(
           finalFraudProbability = 0.60 * blockchainSignal + 0.40 * aiScore;
         }
       } else if (totalClaims > 0) {
-        // No records + specific corporate claims: 45% unverifiable claim signal, 55% AI
-        // If manual claim was provided but omitted all detected employers, add slight discrepancy factor
-        const claimMismatchPenalty = (
-          claimedExperience.length >= 10 &&
-          allClaimedEmployers.size > 0 &&
-          !Array.from(allClaimedEmployers).some(c => claimedExperience.toLowerCase().includes(c))
-        ) ? 0.05 : 0.0;
+        // No blockchain records + claims present.
+        // blockchainSignal = 0.0 (absence of records ≠ fraud).
+        // AI text analysis is the primary signal.
+        // Add a small informational weight only when claimed employers are
+        // absent from the resume PDF (mild claim-document discrepancy).
+        const claimResumeDiscrepancy = claimsNotInResume.length > 0 ? 0.05 : 0.0;
 
         // If resume text indicates a career gap without explanation, note slight review factor
         const careerGapFactor = (/career break|career gap|sabbatical/i.test(resumeText)) ? 0.05 : 0.0;
 
-        finalFraudProbability = 0.45 * blockchainSignal + 0.55 * aiScore + claimMismatchPenalty + careerGapFactor;
+        finalFraudProbability = aiScore + claimResumeDiscrepancy + careerGapFactor;
       } else {
         // Entry-level / fresher: AI text is primary
         finalFraudProbability = aiScore;
       }
 
-      finalFraudProbability = Math.round(Math.min(0.98, Math.max(0.04, finalFraudProbability)) * 100) / 100;
+      finalFraudProbability = Math.round(Math.min(0.98, Math.max(0.02, finalFraudProbability)) * 100) / 100;
 
       // Risk level categorization
       let riskLevel: string;
@@ -413,7 +672,11 @@ router.post(
       else                                    riskLevel = "Critical Risk";
 
       if (aiResult.explanation) {
-        explanationParts.push(`AI Analysis: ${aiResult.explanation}`);
+        if (aiResult.isFallback) {
+          explanationParts.push(`AI Analysis (Fallback Analysis): ${aiResult.explanation.replace(/^\[Fallback Analysis\]\s*/i, "")}`);
+        } else {
+          explanationParts.push(`AI Analysis: ${aiResult.explanation}`);
+        }
       }
 
       const finalExplanation = explanationParts.join(" ");
@@ -430,6 +693,7 @@ router.post(
         onChainJobs: onChainHistory,
         extractedProfile,
         aiDimensions: aiResult.dimensions,
+        isFallback: !!aiResult.isFallback,
       });
     } catch (err) {
       next(err);

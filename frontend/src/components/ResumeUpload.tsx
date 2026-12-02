@@ -51,8 +51,9 @@ function getErrorMessage(error: unknown): string {
 }
 
 function fmtDate(unix: number): string {
-  if (!unix) return "—";
-  return new Date(unix * 1000).toLocaleDateString("en-IN", { month: "short", year: "numeric" });
+  if (!unix || isNaN(unix)) return "—";
+  const ms = unix > 1e11 ? unix : unix * 1000;
+  return new Date(ms).toLocaleDateString("en-US", { month: "short", year: "numeric" });
 }
 
 function fmtAddr(addr: string): string {
@@ -148,7 +149,9 @@ export default function ResumeUpload() {
   const risk = result ? riskStyle(result.riskLevel ?? "Critical Risk") : null;
   const chain = result ? blockchainBadge(result.blockchainStatus) : null;
   const pct = result ? Math.round(result.fraudProbability * 100) : 0;
-  const jobs: OnChainJob[] = result?.onChainJobs ?? [];
+  const jobs: OnChainJob[] = (result?.onChainJobs ?? []).filter(
+    (j) => j && j.jobDetails && !isNaN(j.jobId)
+  );
 
   const aiColor = result
     ? result.aiTextScore < 0.25
@@ -397,51 +400,6 @@ export default function ResumeUpload() {
                 {/* Composite score */}
                 <ScoreBar label="Composite Multimodal Fraud Score" value={result.fraudProbability} barColor={risk.color} />
               </div>
-
-              {/* AI Diagnostics Sub-Metrics */}
-              {result.aiDimensions && (
-                <div className="p-3.5 rounded-xl bg-[#0D0B1A] border border-purple-500/20 space-y-2.5">
-                  <p className="text-xs text-purple-300 uppercase tracking-wider font-semibold">AI Diagnostic Integrity</p>
-                  <div className="grid grid-cols-2 gap-2.5 text-xs">
-                    <div>
-                      <div className="flex justify-between text-gray-400 mb-1">
-                        <span>Timeline Integrity</span>
-                        <span className="text-emerald-400 font-bold">{Math.round((result.aiDimensions.timeline_integrity ?? 0.95) * 100)}%</span>
-                      </div>
-                      <div className="h-1 bg-white/10 rounded-full overflow-hidden">
-                        <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${(result.aiDimensions.timeline_integrity ?? 0.95) * 100}%` }} />
-                      </div>
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-gray-400 mb-1">
-                        <span>Seniority Plausibility</span>
-                        <span className="text-emerald-400 font-bold">{Math.round((result.aiDimensions.seniority_alignment ?? 0.95) * 100)}%</span>
-                      </div>
-                      <div className="h-1 bg-white/10 rounded-full overflow-hidden">
-                        <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${(result.aiDimensions.seniority_alignment ?? 0.95) * 100}%` }} />
-                      </div>
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-gray-400 mb-1">
-                        <span>Metrics Credibility</span>
-                        <span className="text-emerald-400 font-bold">{Math.round((result.aiDimensions.metrics_credibility ?? 0.95) * 100)}%</span>
-                      </div>
-                      <div className="h-1 bg-white/10 rounded-full overflow-hidden">
-                        <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${(result.aiDimensions.metrics_credibility ?? 0.95) * 100}%` }} />
-                      </div>
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-gray-400 mb-1">
-                        <span>Skill Authenticity</span>
-                        <span className="text-emerald-400 font-bold">{Math.round((result.aiDimensions.skill_authenticity ?? 0.95) * 100)}%</span>
-                      </div>
-                      <div className="h-1 bg-white/10 rounded-full overflow-hidden">
-                        <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${(result.aiDimensions.skill_authenticity ?? 0.95) * 100}%` }} />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
 
               {/* Risk Signals */}
               {result.riskSignals && result.riskSignals.length > 0 && (
