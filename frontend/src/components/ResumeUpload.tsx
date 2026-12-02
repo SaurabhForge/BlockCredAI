@@ -21,6 +21,7 @@ type ExtractedProfile = {
   detectedEmployers: string[];
   detectedEducation: string;
   estimatedExperienceYears: number;
+  manualClaim?: string;
 };
 
 type AiDimensions = {
@@ -329,8 +330,14 @@ export default function ResumeUpload() {
                         {result.extractedProfile.detectedEducation}
                       </p>
                     </div>
+                    {result.extractedProfile.manualClaim && (
+                      <div className="sm:col-span-2">
+                        <span className="text-amber-400 font-semibold">Claimed Experience (Manual Input):</span>
+                        <p className="text-amber-200 mt-0.5 italic">{result.extractedProfile.manualClaim}</p>
+                      </div>
+                    )}
                     <div className="sm:col-span-2">
-                      <span className="text-gray-400">Corporate Experience Detected:</span>
+                      <span className="text-gray-400">Corporate Experience Detected in PDF:</span>
                       <div className="flex flex-wrap gap-1.5 mt-1">
                         {result.extractedProfile.detectedEmployers.length > 0 ? (
                           result.extractedProfile.detectedEmployers.map((emp, i) => (
@@ -410,20 +417,23 @@ export default function ResumeUpload() {
                   <ul className="space-y-1.5">
                     {result.riskSignals.map((sig, i) => {
                       const isPositive = sig.startsWith("✓");
+                      const isInfo = sig.startsWith("ℹ");
                       return (
                         <li
                           key={i}
                           className={`flex items-start gap-2 text-xs rounded-lg px-3 py-2 border ${
                             isPositive
                               ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-300"
-                              : "bg-red-500/10 border-red-500/20 text-red-300"
+                              : isInfo
+                                ? "bg-sky-500/10 border-sky-500/20 text-sky-300"
+                                : "bg-red-500/10 border-red-500/20 text-red-300"
                           }`}
                         >
                           <span className="mt-0.5 shrink-0 font-bold text-sm leading-none">
-                            {isPositive ? "✓" : "⚠"}
+                            {isPositive ? "✓" : isInfo ? "ℹ" : "⚠"}
                           </span>
                           <span className="leading-relaxed">
-                            {isPositive ? sig.slice(2).trim() : sig.replace(/^⚠\s*/, "")}
+                            {isPositive || isInfo ? sig.slice(2).trim() : sig.replace(/^⚠\s*/, "")}
                           </span>
                         </li>
                       );

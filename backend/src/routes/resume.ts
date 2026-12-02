@@ -136,6 +136,21 @@ export const RECOGNIZED_COMPANY_MAP: Record<string, string> = {
 
 export const RECOGNIZED_COMPANIES = new Set(Object.keys(RECOGNIZED_COMPANY_MAP));
 
+// Student/club patterns that must NOT be counted as corporate employers
+const STUDENT_ORG_PATTERNS = [
+  /aws\s+student/i,
+  /google\s+developer\s+student/i,
+  /microsoft\s+student/i,
+  /student\s+builder/i,
+  /student\s+chapter/i,
+  /student\s+club/i,
+  /college\s+chapter/i,
+  /university\s+club/i,
+  /hackathon/i,
+  /gdsc/i,
+  /mlsa/i,
+];
+
 const NON_COMPANY_WORDS = new Set([
   "experience", "least", "most", "various", "multiple", "present", "current",
   "digital", "technical", "scale", "global", "startup", "internship", "intern",
@@ -250,8 +265,8 @@ function extractEmployersFromExperienceLines(lines: string[]): string[] {
       continue;
     }
 
-    // Skip lines with explicit non-employer phrases (e.g. AWS, Imagine Cup, CNCF, GSoC)
-    if (EXCLUDED_NON_EMPLOYER_REGEX.test(line)) {
+    // Skip lines with explicit non-employer phrases (e.g. AWS, Imagine Cup, CNCF, GSoC) or student orgs
+    if (EXCLUDED_NON_EMPLOYER_REGEX.test(line) || STUDENT_ORG_PATTERNS.some(p => p.test(line))) {
       continue;
     }
 
@@ -341,16 +356,17 @@ export type ExtractedProfile = {
   detectedEmployers: string[];
   detectedEducation: string;
   estimatedExperienceYears: number;
+  manualClaim?: string;
 };
 
 /**
  * Parses structured candidate profile entities from raw resume text.
  */
 export function parseResumeEntities(resumeText: string): ExtractedProfile {
-  // 1. Candidate Name (from top lines)
+  // 1. Candidate Name — scan first 8 non-empty lines, broader filters
   const lines = resumeText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  let candidateName = "Candidate";
-  for (const line of lines.slice(0, 5)) {
+  let candidateName = "";
+  for (const line of lines.slice(0, 8)) {
     const lLower = line.toLowerCase();
     if (
       !lLower.includes("resume") &&
@@ -361,47 +377,76 @@ export function parseResumeEntities(resumeText: string): ExtractedProfile {
       !lLower.includes("experience") &&
       !lLower.includes("summary") &&
       !lLower.includes("education") &&
+      !lLower.includes("objective") &&
+      !lLower.includes("profile") &&
+      !lLower.includes("|") &&
+      !/\d{4}/.test(line) &&
       line.length >= 3 &&
-      line.length <= 40 &&
+      line.length <= 45 &&
       /^[A-Za-z\s.'-]+$/.test(line)
     ) {
       candidateName = line;
       break;
     }
   }
+  if (!candidateName) candidateName = "Candidate";
 
-  // 2. Primary Role
+  // 2. Primary Role — includes student/academic roles
   const roles = [
     "Staff Software Engineer", "Senior Software Engineer", "Software Engineer III",
     "Software Engineer II", "Software Engineer", "Full Stack Engineer",
     "Member of Technical Staff", "Frontend Developer", "Backend Developer", "DevOps Engineer",
     "Data Scientist", "Machine Learning Engineer", "AI Engineer",
     "Product Manager", "Project Manager", "QA Engineer", "Security Analyst",
-    "Cloud Architect", "Systems Architect", "Mobile Developer", "UI/UX Designer"
+    "Cloud Architect", "Systems Architect", "Mobile Developer", "UI/UX Designer",
+    "Information Science", "Computer Science", "Electronics Engineering",
   ];
-  let primaryRole = "Professional";
+  let primaryRole = "";
   for (const r of roles) {
     if (new RegExp(`\\b${r}\\b`, "i").test(resumeText)) {
       primaryRole = r;
       break;
     }
   }
+  // Fallback: student / undergraduate profile
+  if (!primaryRole) {
+    if (/\b(undergraduate|student|fresher|b\.?tech|b\.?e\.?|pursuing|semester)\b/i.test(resumeText)) {
+      primaryRole = "Undergraduate / Student";
+    } else {
+      primaryRole = "Professional";
+    }
+  }
 
-  // 3. Education
-  const eduKeywords = [
-    "Master of Science", "M.Tech", "M.S.", "Bachelor of Technology",
-    "B.Tech", "Bachelor of Engineering", "B.E.", "B.S.", "Bachelor of Science",
-    "MBA", "MCA", "BCA", "Ph.D.", "Diploma in Engineering"
+  // 3. Education — fix M.S. false-positive from institution names like "M. S. Engineering College"
+  // Strip college/institute name patterns before degree matching so they don't trigger M.S.
+  const eduSanitized = resumeText
+    .replace(/M\.?\s*S\.?\s*Engineering\s*(College|University|Institute)[^\n.]*/gi, " ")
+    .replace(/M\.?\s*S\.?\s*(College|Institute|University|School)[^\n.]*/gi, " ");
+
+  // Prioritise undergraduate degrees first
+  const eduKeywords: Array<[RegExp, string]> = [
+    [/\b(Bachelor of Engineering)\b/i, "B.E. / Bachelor of Engineering"],
+    [/\bB\.?\s*E\.?\s+(in\s+)?[A-Z]/i, "B.E. / Bachelor of Engineering"],
+    [/\b(Bachelor of Technology)\b/i, "B.Tech / Bachelor of Technology"],
+    [/\bB\.?\s*Tech\.?\b/i, "B.Tech / Bachelor of Technology"],
+    [/\b(Bachelor of Science)\b/i, "B.S. / Bachelor of Science"],
+    [/\b(Master of Technology|M\.?\s*Tech\.?)\b/i, "M.Tech / Master of Technology"],
+    [/\b(Master of Science)\b/i, "Master of Science"],
+    [/\bMBA\b/i, "MBA"],
+    [/\bMCA\b/i, "MCA"],
+    [/\bBCA\b/i, "BCA"],
+    [/\bPh\.?D\.?\b/i, "Ph.D."],
+    [/\bDiploma in Engineering\b/i, "Diploma in Engineering"],
   ];
   let detectedEducation = "Higher Education Degree";
-  for (const edu of eduKeywords) {
-    if (new RegExp(`\\b${edu}\\b`, "i").test(resumeText)) {
-      detectedEducation = edu;
+  for (const [pattern, label] of eduKeywords) {
+    if (pattern.test(eduSanitized)) {
+      detectedEducation = label;
       break;
     }
   }
 
-  // 4. Detected Corporate Employers (using section-aware extraction)
+  // 4. Detected Corporate Employers (from PDF text only — section-aware extraction)
   const sections = parseResumeSections(resumeText);
   const experienceSections = sections.filter(s => s.type === "experience");
   let experienceLines: string[] = [];
@@ -422,7 +467,7 @@ export function parseResumeEntities(resumeText: string): ExtractedProfile {
 
   const detectedEmployers = extractEmployersFromExperienceLines(experienceLines);
 
-  // 5. Estimated Years
+  // 5. Estimated Years from date spans
   const years = (resumeText.match(/\b(19\d\d|20\d\d)\b/g) || []).map(Number);
   let estimatedYears = 0;
   if (years.length >= 2) {
@@ -462,14 +507,23 @@ router.post(
       // Parse candidate profile entities directly from resume PDF
       const extractedProfile = parseResumeEntities(resumeText);
 
+      // Track whether the user manually provided a claim
+      const rawManualClaim = typeof req.body.claimedExperience === "string" ? req.body.claimedExperience.trim() : "";
+      const hasManualClaim = rawManualClaim.length >= 5;
+
       // Claimed experience: user-provided text OR auto-synthesized from PDF profile
-      let claimedExperience = typeof req.body.claimedExperience === "string" ? req.body.claimedExperience.trim() : "";
-      if (claimedExperience.length < 5) {
+      let claimedExperience = rawManualClaim;
+      if (!hasManualClaim) {
         if (extractedProfile.detectedEmployers.length > 0) {
           claimedExperience = `Professional experience in ${extractedProfile.primaryRole} at ${extractedProfile.detectedEmployers.join(", ")}.`;
         } else {
           claimedExperience = `Entry-level candidate profile in ${extractedProfile.primaryRole} with background in ${extractedProfile.detectedEducation}.`;
         }
+      }
+
+      // Attach the manual claim to the profile so the frontend can display it
+      if (hasManualClaim) {
+        extractedProfile.manualClaim = rawManualClaim;
       }
 
       // Fetch on-chain history for candidate wallet
@@ -484,13 +538,12 @@ router.post(
         }
       }
 
-      // Combine user claimed experience text + extracted resume employers
-      const combinedClaimText = `${claimedExperience} ${resumeText}`.toLowerCase();
+      // Build claimed employers set:
+      // PDF-detected employers + any recognized companies in the MANUAL claim
       const allClaimedEmployers = new Set<string>(extractedProfile.detectedEmployers);
 
-      if (typeof req.body.claimedExperience === "string" && req.body.claimedExperience.trim().length >= 5) {
-        const userClaim = req.body.claimedExperience.trim();
-        const userClaimLower = userClaim.toLowerCase();
+      if (hasManualClaim) {
+        const userClaimLower = rawManualClaim.toLowerCase();
         for (const [key, canonical] of Object.entries(RECOGNIZED_COMPANY_MAP)) {
           if (new RegExp(`\\b${key}\\b`, "i").test(userClaimLower)) {
             // Check not disqualified by non-employer expressions
@@ -512,21 +565,17 @@ router.post(
       const claimedEmployersList = Array.from(allClaimedEmployers);
       const totalClaims = claimedEmployersList.length;
 
-      // ── Resume-claim mismatch detection ───────────────────────────────────
+      // ── Resume-claim evidence classification ──────────────────────────────
       // Determine which claimed employers are actually evidenced in the resume
-      // PDF text, and which were only typed in the user's claim field.
+      // PDF text, and which were only typed in the user's manual claim field.
+      const combinedClaimText = `${claimedExperience} ${resumeText}`.toLowerCase();
       const resumeEvidencedEmployerNames = new Set(
         extractedProfile.detectedEmployers.map(e => e.toLowerCase())
       );
-      // Filter to only employers that came from the user's typed claim (not from resume)
-      const userTypedClaim = typeof req.body.claimedExperience === "string"
-        ? req.body.claimedExperience.trim()
-        : "";
       const claimsFromUserInput = claimedEmployersList.filter(e =>
-        userTypedClaim.length >= 5 &&
-        new RegExp(`\\b${e.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(userTypedClaim)
+        hasManualClaim &&
+        new RegExp(`\\b${e.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(rawManualClaim)
       );
-      // Which of those user-typed claims are NOT found in the resume PDF?
       const claimsNotInResume = claimsFromUserInput.filter(
         e => !resumeEvidencedEmployerNames.has(e.toLowerCase())
       );
@@ -577,7 +626,7 @@ router.post(
           explanationParts.push(`Partial on-chain verification: ${verifiedClaims} of ${totalClaims} claimed employer(s) confirmed on-chain, but ${unverifiedClaims} position(s) have no blockchain record.`);
         } else {
           blockchainStatus = "mismatch";
-          blockchainSignal = 0.72;
+          blockchainSignal = 0.82;
           const onChainStr = onChainCompanyNames.join(", ") || "different employer";
           const claimedStr = claimedEmployersList.join(", ") || "claimed positions";
           riskSignals.push(`⚠ Blockchain Mismatch: Resume claims (${claimedStr}), but wallet only holds records for (${onChainStr})`);
@@ -591,15 +640,15 @@ router.post(
         } else {
           // Absence of blockchain records is NOT fraud evidence — the employment
           // is simply unverified on-chain. Keep blockchainSignal at 0.0 so the
-          // composite score is driven entirely by AI text analysis.
+          // composite score is driven by AI text analysis.
           blockchainSignal = 0.0;
           riskSignals.push(`ℹ ${totalClaims} claimed employer(s) (${claimedEmployersList.join(", ")}) have no on-chain verification for this wallet. Unverified — not fraudulent.`);
           explanationParts.push(`No on-chain records exist for this wallet. The candidate claims experience at ${claimedEmployersList.join(", ")}. Blockchain verification is absent — this alone does not indicate fraud.`);
 
-          // If some claimed employers are also absent from the resume PDF, note that separately
+          // If some claimed employers are also absent from the resume PDF, classify as Not Evidenced in Resume
           if (claimsNotInResume.length > 0) {
-            riskSignals.push(`ℹ ${claimsNotInResume.length} claimed employer(s) (${claimsNotInResume.join(", ")}) are not evidenced in the uploaded resume document. The claim may not be reflected in the CV.`);
-            explanationParts.push(`Claimed employer(s) ${claimsNotInResume.join(", ")} are not mentioned in the uploaded resume text. This may indicate the claim was entered manually but is not documented in the CV.`);
+            riskSignals.push(`ℹ Not Evidenced in Resume: ${claimsNotInResume.length} claimed employer(s) (${claimsNotInResume.join(", ")}) are not evidenced in the uploaded resume document.`);
+            explanationParts.push(`Claimed employer(s) ${claimsNotInResume.join(", ")} are not evidenced in the uploaded resume document.`);
           }
           if (claimsInResume.length > 0) {
             riskSignals.push(`✓ Claimed employer(s) (${claimsInResume.join(", ")}) are present in the uploaded resume document.`);
@@ -611,7 +660,7 @@ router.post(
       const aiResult = await getFraudScore(resumeText, claimedExperience, unverifiedClaims);
       const aiScore = aiResult.fraud_probability;
 
-      // Only add positive entry-level message if AI text confirms authentic clean profile
+      // Only add positive entry-level message if AI confirms clean profile
       if (!hasOnChainRecords && totalClaims === 0 && aiScore < 0.25) {
         riskSignals.push("✓ Profile evaluated as entry-level / academic background with no unverified corporate claims");
         explanationParts.unshift("Candidate profile is consistent with an entry-level or fresher applicant with project and academic credentials.");
@@ -625,25 +674,27 @@ router.post(
       // Merge AI risk signals
       if (Array.isArray(aiResult.risk_signals)) {
         for (const sig of aiResult.risk_signals) {
-          if (!riskSignals.includes(sig)) {
-            riskSignals.push(sig);
-          }
+          if (!riskSignals.includes(sig)) riskSignals.push(sig);
         }
       }
 
-      // ── Calibrated Composite Scoring ──────────────────────────────────────
+      // ── Hard Risk Floor + Evidence-Based Scoring ──────────────────────────
       let finalFraudProbability: number;
 
       if (hasOnChainRecords) {
         if (verifiedClaims === totalClaims && totalClaims > 0) {
-          // Authoritative verification: 80% blockchain verified (0.05), 20% AI
-          finalFraudProbability = 0.80 * blockchainSignal + 0.20 * aiScore;
+          // Case D: 100% verified — reward with low score, AI as minor factor
+          finalFraudProbability = Math.max(0.04, Math.round(aiScore * 0.4 * 100) / 100);
         } else if (verifiedClaims === 0 && totalClaims > 0) {
-          // Mismatch: 65% blockchain mismatch, 35% AI
-          finalFraudProbability = 0.65 * blockchainSignal + 0.35 * aiScore;
+          // Case A: 100% mismatch — hard blockchain penalty, AI as minor factor
+          const mismatchRatio = unverifiedClaims / totalClaims;
+          const blockchainPenalty = mismatchRatio * 0.82;
+          finalFraudProbability = Math.min(0.98, blockchainPenalty + aiScore * 0.20);
         } else {
-          // Partial or fresher with records
-          finalFraudProbability = 0.60 * blockchainSignal + 0.40 * aiScore;
+          // Partial match
+          const mismatchRatio = unverifiedClaims / totalClaims;
+          const blockchainPenalty = mismatchRatio * 0.60;
+          finalFraudProbability = Math.min(0.98, blockchainPenalty * 0.70 + aiScore * 0.30);
         }
       } else if (totalClaims > 0) {
         // No blockchain records + claims present.
@@ -658,7 +709,7 @@ router.post(
 
         finalFraudProbability = aiScore + claimResumeDiscrepancy + careerGapFactor;
       } else {
-        // Entry-level / fresher: AI text is primary
+        // Case C: Entry-level / no corporate claims — AI text is sole signal
         finalFraudProbability = aiScore;
       }
 
@@ -679,8 +730,6 @@ router.post(
         }
       }
 
-      const finalExplanation = explanationParts.join(" ");
-
       res.json({
         fraudProbability: finalFraudProbability,
         riskLevel,
@@ -689,7 +738,7 @@ router.post(
         verifiedClaims,
         totalClaims,
         riskSignals,
-        explanation: finalExplanation,
+        explanation: explanationParts.join(" "),
         onChainJobs: onChainHistory,
         extractedProfile,
         aiDimensions: aiResult.dimensions,
