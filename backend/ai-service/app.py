@@ -128,8 +128,12 @@ def predict(payload: ResumePayload):
     skill_score = 0.94
 
     # Executive titles at young age / rapid ascent
-    exec_titles = ["ceo", "cto", "cfo", "chief", "vp ", "vice president", "executive director", "managing director", "head of engineering"]
-    has_exec = any(w in full_text for w in exec_titles)
+    exec_patterns = [
+        r"\bceo\b", r"\bcto\b", r"\bcfo\b", r"\bchief\b", r"\bvp\b",
+        r"\bvice president\b", r"\bexecutive director\b", r"\bmanaging director\b",
+        r"\bhead of engineering\b",
+    ]
+    has_exec = any(re.search(p, full_text) for p in exec_patterns)
     young_age = any(w in full_text for w in ["18 year", "19 year", "20 year", "21 year", "22 year", "age 1", "age 2", "at age", "fresher", "intern in 202"])
     if has_exec and young_age:
         signals.append("Executive title (C-suite/VP) claimed at an implausibly early career stage")
@@ -145,14 +149,14 @@ def predict(payload: ResumePayload):
     # Multiple FAANG stacked
     faang = ["google", "microsoft", "apple", "amazon", "meta", "facebook", "netflix", "openai", "nvidia"]
     faang_matches = [w for w in faang if re.search(r"\b" + w + r"\b", full_text)]
-    if len(faang_matches) >= 3 and any(w in full_text for w in ["all", "simultaneously", "concurrently", "together"]):
+    if len(faang_matches) >= 3 and re.search(r"\b(all\s+(?:at\s+the\s+same\s+time|simultaneously|concurrently|together)|simultaneously|concurrently)\b", full_text):
         top_faang = [f.upper() for f in faang_matches[:3]]
         signals.append(f"Claims tenure across {len(faang_matches)} major tech firms simultaneously ({', '.join(top_faang)})")
         seniority_score = min(seniority_score, 0.45)
         penalty += 0.35
 
     # Confidential / Unverifiable employers
-    if "confidential" in full_text and any(w in full_text for w in ["cannot disclose", "nda", "classified", "secret", "private reference"]):
+    if any(w in full_text for w in ["confidential", "classified", "top secret"]) and any(w in full_text for w in ["cannot disclose", "cannot share", "cannot be verified", "nda", "secret", "private reference", "not available"]):
         signals.append("Employment details marked confidential under NDA — unverifiable third-party reference")
         seniority_score = min(seniority_score, 0.50)
         penalty += 0.30
@@ -165,7 +169,7 @@ def predict(payload: ResumePayload):
 
     # Keyword stuffing
     langs = ["python", "java", "c++", "rust", "go", "kotlin", "swift", "ruby", "scala", "haskell", "erlang", "clojure", "elixir", "perl"]
-    lang_matches = [l for l in langs if re.search(r"\b" + l + r"\b", full_text)]
+    lang_matches = [l for l in langs if re.search(r"(?<!\w)" + re.escape(l) + r"(?!\w)", full_text)]
     if len(lang_matches) >= 8:
         signals.append(f"Claims simultaneous expert mastery of {len(lang_matches)} programming languages (keyword stuffing)")
         skill_score = 0.40
@@ -189,11 +193,14 @@ def predict(payload: ResumePayload):
     # Calibrated probability
     if penalty > 0:
         ai_score = max(raw_ml, 0.20 * raw_ml + 0.80 * min(0.96, penalty))
+    elif raw_ml >= 0.25:
+        # Preserve high ML-model fraud predictions even when no regex rule matched
+        ai_score = round(raw_ml, 3)
     else:
-        base_residual = 0.052 + min(0.045, raw_ml * 0.15)
+        base_residual = 0.05 + min(0.18, raw_ml * 0.95)
         ai_score = round(base_residual, 3)
 
-    if penalty == 0:
+    if penalty == 0 and ai_score < 0.25:
         signals.append("✓ Chronological timeline and dates are coherent and plausible")
         signals.append("✓ Career seniority and role progression follow industry standards")
         signals.append("✓ Accomplishment metrics and scope are realistic and credible")
@@ -201,6 +208,8 @@ def predict(payload: ResumePayload):
         signals.append("Resume text strongly matches known fraud patterns (AI confidence: high)")
     elif ai_score >= 0.40:
         signals.append("Resume text shows elevated anomalous patterns (AI confidence: moderate)")
+    elif penalty == 0:
+        signals.append("Resume text shows mildly elevated anomaly signals worth review")
 
     if ai_score < 0.15:
         explanation = f"Resume text patterns are consistent with authentic professional experience (calibrated fraud probability: {round(ai_score * 100, 1)}%)."
