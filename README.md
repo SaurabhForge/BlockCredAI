@@ -1,6 +1,113 @@
 # BlockCredAI 
 Decentralized Employment Verification System with AI-Based Resume Fraud Detection. Blockchain (Solidity + Ethereum) + Next.js + FastAPI. College blockchain mini-project with smart contracts, NFT badges, and fraud detection ML model.
 
+## Architecture
+
+### High-Level Design (HLD)
+
+BlockCredAI separates the client portal, API orchestration, ML inference, and smart-contract verification across four services:
+
+```mermaid
+flowchart TD
+    Client["Web Browser / MetaMask (EIP-6963)"] -->|HTTPS / REST| Frontend["Next.js 16 Frontend (:3000)"]
+    Frontend -->|POST multipart & JSON| Gateway["Express API (:4000)<br/>CORS, Rate Limit, Headers"]
+
+    Gateway --> ResumeRoute["Resume Route<br/>pdfjs-dist, Validation, Risk Engine"]
+    Gateway --> VerifyRoute["Verification Route<br/>NFT Minting & Record Tx"]
+
+    ResumeRoute <-->|eth_call getEmployeeHistory| Evm["Hardhat / Sepolia EVM (:8545)"]
+    VerifyRoute -->|submitVerification tx| Evm
+    Evm --> Contract[("BlockCredAI.sol<br/>ERC-721 Badges + AccessControl")]
+
+    ResumeRoute -->|POST /predict| AiSvc["FastAPI AI Service (:8001)<br/>Heuristics + ML Inference"]
+    AiSvc --> Model[("resume_fraud_model.joblib<br/>TF-IDF + Calibrated LR")]
+    AiSvc -.->|Optional Converse API| Bedrock["Amazon Bedrock<br/>(Fallback to Local ML)"]
+
+    classDef svc fill:#0d1b6e,stroke:#93c5fd,stroke-width:1.5px,color:#f8fafc
+    classDef store fill:#174f0e,stroke:#86efac,stroke-width:1.5px,color:#f8fafc
+    class Client,Frontend,Gateway,ResumeRoute,VerifyRoute,Evm,AiSvc,Bedrock svc
+    class Contract,Model store
+```
+
+### Low-Level Design (LLD)
+
+#### Resume Verification Flow (`POST /api/scanResume`)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant UI as ResumeUpload
+    participant API as ResumeRouter
+    participant Parser as parseResumeEntities
+    participant Chain as BlockchainService
+    participant AI as FastAPI /predict
+    participant SC as BlockCredAI.sol
+
+    UI->>API: POST /api/scanResume (wallet, pdf, claimedExp)
+    API->>API: requireWalletAddress() + multer (PDF <= 2MB)
+
+    alt valid wallet and readable PDF
+        API->>Parser: extractResumeText(file)
+        Parser-->>API: resumeText, extractedProfile, claimContradiction
+        API->>Chain: getEmployeeHistory(walletAddress)
+        Chain->>SC: getEmployeeHistory(employee)
+        SC-->>Chain: JobRecord[]
+        Chain-->>API: onChainHistory
+
+        API->>AI: getFraudScore(resumeText, claimedExp, unverifiedClaims)
+        alt AI service responds (Bedrock or local joblib)
+            AI-->>API: FraudResponse (fraud_probability, risk_signals, dimensions)
+        else AI timeout or unreachable
+            API->>API: fallbackScore(unverifiedClaims)
+        end
+
+        API->>API: evaluateFraudRisk(onChain, claims, contradiction, aiResult)
+        API-->>UI: 200 OK (fraudProbability, riskLevel, blockchainStatus)
+    else invalid address or unreadable PDF
+        API-->>UI: 400 Bad Request (AppError)
+    end
+```
+
+#### Employer Verification Flow (`POST /api/submitVerification`)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant UI as SubmitVerification
+    participant API as VerificationRouter
+    participant Chain as BlockchainService
+    participant SC as BlockCredAI.sol
+
+    UI->>API: POST /api/submitVerification (employee, jobDetails, dates, ipfsHash)
+    API->>API: requireWalletAddress() + requireUnixTimestamp()
+
+    alt valid payload and dates
+        API->>Chain: submitVerification(employer, employee, jobDetails, start, end, ipfs)
+        Chain->>SC: submitVerification(...) [onlyEmployer]
+        alt tx confirmed
+            SC-->>Chain: Receipt (JobSubmitted + JobVerified + ERC-721 mint)
+            Chain-->>API: receipt
+            API-->>UI: 200 OK (txHash, status)
+        else signer missing or tx reverted
+            Chain-->>API: Error
+            API-->>UI: 500 / 503 Error
+        end
+    else invalid fields or startDate >= endDate
+        API-->>UI: 400 Bad Request (AppError)
+    end
+```
+
+#### Module Breakdown
+
+| Component | Path | Responsibility |
+|---|---|---|
+| Web UI | `frontend/src/components/ResumeUpload.tsx`, `SubmitVerification.tsx` | PDF upload, form validation, MetaMask EIP-6963 discovery, risk breakdown display |
+| API Middleware | `backend/src/middleware/rateLimiter.ts`, `errorHandler.ts` | `100 req / 15 min` window, CORS allowlist, security headers, `AppError` serializer |
+| Resume Pipeline | `backend/src/routes/resume.ts` | Line-aware `pdfjs-dist` extraction, employer/contradiction parsing, `evaluateFraudRisk()` |
+| Chain Service | `backend/src/services/blockchain.ts` | Lazy `ethers.JsonRpcProvider` reads and `PRIVATE_KEY` signed writes |
+| AI Service | `backend/ai-service/app.py` | Bedrock Converse client with `TfidfVectorizer` + `CalibratedClassifierCV` fallback |
+| Smart Contract | `blockchain/contracts/BlockCredAI.sol` | `AccessControl` (`EMPLOYER_ROLE`) + `ERC721` badge minting and `JobRecord` storage |
+
 ## Local Setup & Running Locally
 
 ### Step 1: Clone Repository
